@@ -1,277 +1,150 @@
-# Deepfake Image and Video Detection
+# Deepfake Image Detection — Technical Report
 
-[![Python](https://img.shields.io/badge/Python-3.8%2B-blue.svg)](https://www.python.org/)
-[![PyTorch](https://img.shields.io/badge/PyTorch-1.12%2B-ee4c2c.svg)](https://pytorch.org/)
-[![Computer Vision](https://img.shields.io/badge/Domain-Computer%20Vision-success.svg)](#)
-[![Deep Learning](https://img.shields.io/badge/Model-Xception%20%2F%20RetinaFace-orange.svg)](#)
-[![License](https://img.shields.io/badge/License-MIT-green.svg)](#)
+## 1. Overview & Status
 
-A deep learning system for detecting AI-generated and manipulated facial imagery and videos. This repository implements an end-to-end pipeline covering high-throughput video frame extraction, face detection and alignment with **RetinaFace**, multi-stage fine-tuning of **Xception** backbones with **PyTorch AMP (Automatic Mixed Precision)**, and ensemble-based inference with **Test-Time Augmentation (TTA)**.
+PyTorch-based deepfake detection pipeline targeting facial manipulation methods in **FaceForensics++ (C23)** (`DeepFakeDetection`, `Deepfakes`, `Face2Face`, `FaceShifter`, `FaceSwap`, `NeuralTextures`, and `original`). The codebase covers parallel video frame extraction, RetinaFace face detection and cropping, video-level train/val/test splitting, Xception binary classification (`real` vs. `fake`), and a multi-model video ensemble inference script.
+
+**Status:** College pipeline — CLI/script, not deployed
 
 ---
 
-## 📌 Table of Contents
+## 2. Tech Stack
 
-- [Overview](#-overview)
-- [Key Features](#-key-features)
-- [System Architecture & Pipeline](#-system-architecture--pipeline)
-- [Directory Structure](#-directory-structure)
-- [Dataset Preparation](#-dataset-preparation)
-- [Installation & Setup](#-installation--setup)
-- [Quick Start & Usage](#-quick-start--usage)
-  - [1. Frame Extraction](#1-frame-extraction)
-  - [2. Face Detection & Alignment](#2-face-detection--alignment)
-  - [3. Dataset Splitting](#3-dataset-splitting)
-  - [4. Model Training](#4-model-training)
-  - [5. Model Evaluation](#5-model-evaluation)
-  - [6. Inference & Ensembling](#6-inference--ensembling)
-- [Trained Model Weights](#-trained-model-weights)
-- [Performance & Results](#-performance--results)
-- [References & Acknowledgments](#-references--acknowledgments)
+- **Declared in `requirements.txt`:** `torch>=1.12.0`, `torchvision>=0.13.0`, `timm>=0.6.12`, `albumentations>=1.3.0`, `opencv-python>=4.6.0`, `numpy>=1.21.0`, `scikit-learn>=1.0.0`, `matplotlib>=3.5.0`, `tqdm>=4.64.0`, `easydict>=1.9`, `pyyaml>=6.0`, `tensorboardX>=2.5.1`, `scipy>=1.9.0`, `Pillow>=9.0.0`
+- **Additional imports / external tools in code:** `pandas`, `seaborn`, `imageio_ffmpeg`, `ffmpeg` (invoked via `subprocess`), `concurrent.futures` (`ProcessPoolExecutor`, `ThreadPoolExecutor`)
 
 ---
 
-## 🔍 Overview
+## 3. Repository Map
 
-With the rapid proliferation of sophisticated generative adversarial networks (GANs), diffusion models, and face-swapping algorithms, authenticating digital media has become critical. This project targets facial manipulation methods, including:
-
-- **Deepfakes** (Autoencoder / GAN face replacement)
-- **Face2Face** (Facial reenactment and expression transfer)
-- **FaceSwap** (Graphics-based face swapping)
-- **FaceShifter** (High-fidelity face swapping with occlusion awareness)
-- **NeuralTextures** (Facial reenactment with neural rendering)
-- **Original / Real** (Pristine authentic video recordings)
-
-Trained primarily on the **FaceForensics++ (C23 compressed)** dataset, the system detects subtle blending boundaries, frequency distortions, and color mismatches introduced during synthetic face generation.
-
----
-
-## 🚀 Key Features
-
-- **Robust Face Alignment**: Integrates a lightweight **RetinaFace** detector (MobileNetV1-0.25 backbone) for face bounding box localization, landmark extraction, and aligned cropping.
-- **High-Throughput Frame Extraction**: Multi-threaded, process-pooled frame extraction using `ffmpeg` to process large video datasets.
-- **Xception Neural Network Backbone**: Features depthwise separable convolutions pre-trained on ImageNet and tailored for subtle spatial artifact classification.
-- **Data Augmentation Suite**: Powered by `Albumentations`, applying random resized crops, horizontal flips, brightness/contrast shifts, motion blur, and JPEG compression simulation to prevent overfitting.
-- **Mixed Precision Acceleration**: Employs PyTorch AMP (`torch.cuda.amp.autocast` and `GradScaler`) for GPU memory efficiency and faster training.
-- **Multi-Stage Fine-Tuning**: Supports Stage-1 classifier head training followed by Stage-2 full backbone fine-tuning with `OneCycleLR` scheduling.
-- **Inference & TTA**: Video-level aggregation and test-time augmentation (TTA) with horizontal flip policies for reliable scoring.
-
----
-
-## 🏗 System Architecture & Pipeline
-
-```
-Video Dataset (.mp4)
-       │
-       ▼
-[ extract_frames.py ]  ──▶ Parallel ffmpeg frame extraction
-       │
-       ▼
-[ save_aligned_faces.py ] ──▶ RetinaFace Face Detection & NMS Alignment
-       │
-       ▼
-[ Split.ipynb ] ──▶ Video-level Train/Val/Test Split (70/15/15)
-       │
-       ▼
-[ Albumentations Pipeline ] ──▶ RandomResizedCrop, Compression, Blur, Flips
-       │
-       ▼
-[ Xception Classification ] ──▶ Transfer Learning + AMP Mixed Precision
-       │
-       ▼
-[ Ensemble & Evaluation ] ──▶ Accuracy, Precision, Recall, F1-Score, Confusion Matrix
-```
-
----
-
-## 📂 Directory Structure
-
-```plaintext
+```text
 deepfake_image_detection/
-├── extract_frames.py             # Multi-processed video frame extraction via ffmpeg
-├── save_aligned_faces.py         # RetinaFace face detection and aligned cropping
-├── requirements.txt              # Project Python dependencies
-├── README.md                     # Project documentation
-│
+├── extract_frames.py                          # Multiprocess ffmpeg frame extraction (.mp4 -> .png)
+├── save_aligned_faces.py                      # RetinaFace face detection & largest-face JPEG cropping
+├── requirements.txt                           # Python package requirements
+├── LICENSE                                    # Empty file (0 bytes)
+├── README.md                                  # This technical report
 ├── data preprocessing/
-│   ├── inference/                # Face detection weights and test scripts
-│   │   ├── ensemble-align-face2-frame-all-rob-policy-flip.py
-│   │   ├── face_detect_ckpt/     # MobileNet RetinaFace checkpoints (.pth, .tar)
-│   │   ├── face_detect_lib/      # RetinaFace layers, prior-box, and NMS modules
-│   │   └── sample_submission.csv
+│   ├── inference/                             # DUPLICATE: byte-for-byte identical to models_collection/inference/
 │   └── notebook/
-│       ├── Alignment.ipynb       # Face detection & alignment experimentation
-│       ├── Split.ipynb           # Video-level train/val/test partitioning
-│       └── data_preprocesing.ipynb # Preprocessing exploration and verification
-│
+│       ├── data_preprocesing.ipynb            # Samples 1k fake + 1k real FF++ videos; extracts every 4th frame (.jpg)
+│       ├── Alignment.ipynb                    # Runs RetinaFace cropping across frames/cls/method/vid
+│       └── Split.ipynb                        # Video-level 70/15/15 split & train/val/test.txt generation
 ├── models_collection/
-│   ├── ckpt/                     # Pretrained backbone weights (Xception)
-│   │   └── xception-b5690688.pth
-│   ├── common/                   # Training engine, dataset loaders, and schedulers
-│   │   ├── dataset.py            # PyTorch Dataset implementation with Albumentations
-│   │   ├── main.py               # Standalone training loop with AMP and TensorBoard
-│   │   ├── models.py             # Model factory & TransferModel wrapper
-│   │   ├── optim.py              # Optimizer factory
-│   │   ├── scheduler.py          # Learning rate scheduler implementations
-│   │   └── utils.py              # Logging, accuracy meters, checkpoint utilities
-│   ├── notebook/
-│   │   ├── stage1.ipynb          # Stage 1: Classifier head training
-│   │   ├── stage 2.ipynb         # Stage 2: Full backbone fine-tuning
-│   │   └── testshow.ipynb        # Model evaluation, ROC/AUC, confusion matrix
-│   └── xception/
-│       └── xception.py           # Pure PyTorch Xception network definition
-│
-└── trained_model/                # Trained deepfake detection model checkpoints
-    ├── best_model.pth            # Base trained Xception model
-    ├── best_model_finetune_head.pth
-    ├── best_model_finetuned.pth
-    ├── best_model_ft_continued.pth
-    ├── best_model_ft_final.pth   # Best fine-tuned checkpoint
-    └── best_model_ft_short.pth
+│   ├── ckpt/
+│   │   └── xception-b5690688.pth              # Pretrained Xception checkpoint (91,674,713 bytes)
+│   ├── common/
+│   │   ├── main.py                            # CLI training script (AMP, Albumentations, TensorBoardX)
+│   │   ├── models.py                          # model_entry / TransferModel wrapper (Xception + stubbed backbones)
+│   │   ├── dataset.py                         # FaceDataset (reads .txt list, infers label from path)
+│   │   ├── optim.py                           # optim_entry helper (SGD / Adam)
+│   │   ├── scheduler.py                       # StepLRScheduler with linear warmup
+│   │   ├── utils.py                           # Logger, AverageMeter, accuracy, distributed samplers, ckpt helpers
+│   │   └── __init__.py                        # Empty package marker
+│   ├── xception/
+│   │   ├── xception.py                        # Custom Xception implementation (SeparableConv2d, Block, xception)
+│   │   └── __init__.py                        # Exports xception
+│   ├── inference/
+│   │   ├── ensemble-align-face2-frame-all-rob-policy-flip.py  # 11-model video ensemble + RetinaFace + flip TTA
+│   │   ├── sample_submission.csv              # 400 test video filenames (filename,label)
+│   │   ├── README.md                          # Inference run instructions
+│   │   ├── face_detect_ckpt/                  # MobileNet0.25 RetinaFace weights (.pth, .tar)
+│   │   ├── face_detect_lib/                   # RetinaFace (models/net.py, retinaface.py, config.py, prior_box.py, box_utils.py, py_cpu_nms.py)
+│   │   └── submit_models/README.md            # External Google Drive link for ensemble .pth.tar weights
+│   └── notebook/
+│       ├── stage1.ipynb                       # Stage 1 Xception training (7 epochs) + full val evaluation
+│       ├── stage 2.ipynb                      # Cell 0: partial unfreeze + OneCycleLR; Cell 1: full fine-tune + AdamW
+│       └── testshow.ipynb                     # Validation evaluation & plots for best_model_ft_continued.pth
+└── trained_model/                             # Saved Xception .pth checkpoints (6 files, ~83.55 MB each)
 ```
 
 ---
 
-## 📊 Dataset Preparation
+## 4. End-to-End Pipeline
 
-The training pipeline uses the **FaceForensics++** dataset (or custom datasets structured similarly).
+### 4.1 Frame Extraction
+- **`extract_frames.py`**: Scans `D:\Deepfake\FaceForensics++_C23\<cls>\*.mp4`, creates `outdir/<cls>/<video_id>`, and runs `ffmpeg -i <videopath> frame%d.png -loglevel panic` using `ProcessPoolExecutor` (`os.cpu_count() // 2` if `> 4` else `2` workers).
+- **`data preprocessing/notebook/data_preprocesing.ipynb`**: Reads `FF++_Metadata.csv`, selects all `1000` `REAL` and `1000` randomly sampled `FAKE` videos (`SEED=42`, saved to `FF++_Selected_1kFake_AllReal.csv`), and uses `imageio_ffmpeg` with `ThreadPoolExecutor(max_workers=2)` to extract every 4th frame (`select='not(mod(n\,4))'`, `-vsync vfr`, `-q:v 2`) as `frame_%05d.jpg`.
 
-Organize your raw videos as follows:
+### 4.2 Face Detection & Cropping
+- **`save_aligned_faces.py` & `Alignment.ipynb`**: Uses `RetinaFace(cfg=cfg_mnet, phase='test')` (`MobileNetV1` 0.25 backbone + `FPN` + 3 `SSH` modules + `ClassHead`/`BboxHead`/`LandmarkHead` in `face_detect_lib/`).
+- Preprocessing subtracts BGR mean `(104, 117, 123)` without resizing. `PriorBox` (`min_sizes=[[16,32],[64,128],[256,512]]`, `steps=[8,16,32]`, `variance=[0.1,0.2]`) and `decode` produce boxes; detections are filtered at `scores > 0.7`, deduplicated with `py_cpu_nms(dets, 0.4)`, and the largest-area bounding box is cropped and saved at `IMWRITE_JPEG_QUALITY=95` (`frame` -> `face`).
 
-```plaintext
-FaceForensics++_C23/
-├── Deepfakes/
-│   ├── 000_003.mp4
-│   └── ...
-├── Face2Face/
-├── FaceSwap/
-├── FaceShifter/
-├── NeuralTextures/
-└── original/
-```
+### 4.3 Dataset Splitting
+- **`Split.ipynb`**: Splits video folders per manipulation method (`RATIOS=(0.7, 0.15, 0.15)`, `SEED=42`, `COPY_MODE="copy"`) across 6 fake methods and `real/original`, writing `train.txt`, `val.txt`, and `test.txt` (`<img_path> <label>`).
+- Observed split counts in notebook outputs: `179,035` train images (`90,676` class `0`, `88,359` class `1`) and `38,679` validation images (`18,983` `fake`, `19,696` `real`).
 
-> **Note**: Due to storage limits, raw dataset videos are not included in the repository. Configure your local paths in the corresponding configuration variables or scripts before running.
+### 4.4 Model Architecture
+- **`models_collection/xception/xception.py`**: `xception(num_classes=1000, bypass_last_bn=False)` with `conv1`/`conv2`, 12 residual `Block`s using `SeparableConv2d`, `conv3`/`conv4`, `adaptive_avg_pool2d((1, 1))`, and `fc(2048, num_classes)`.
+- **`models_collection/common/models.py`**: `model_entry(config)` calls `model_selection` -> `TransferModel`, which wraps `return_pytorch04_xception` (unsqueezes 2D `pointwise` weights to 4D and optionally prepends `nn.Dropout(p=dropout)` before `fc`). `resnet34` and `efficientnet-b0`/`b1`/`b3` branches exist in `TransferModel` but import missing modules.
+- **Notebooks (`stage1.ipynb`, `stage 2.ipynb`, `testshow.ipynb`)**: Instantiate `timm.create_model('xception', pretrained=False, num_classes=2)`. `stage 2.ipynb` and `testshow.ipynb` replace `model.fc` with `nn.Sequential(nn.Dropout(0.5), nn.Linear(in_f, 2))`.
+
+### 4.5 Dataset Loading, Labels & Augmentations
+- **`models_collection/common/dataset.py`**: `FaceDataset(root, source_txt, transform=None, resize=299, bgr=False, output_index=False)` reads relative paths from `source_txt`, assigns `label=0` if `"real"` in lowercase path or `1` if `"fake"`, and loads RGB images via OpenCV.
+- **`main.py` (Albumentations)**:
+  - Train: `RandomResizedCrop((input_size, input_size), scale=(min_scale**2, 1.0))` (defaults: `input_size=299`, `min_scale=0.5`), `HorizontalFlip(p=0.5)`, `RandomBrightnessContrast(0.25, 0.1, p=0.5)`, `ImageCompression(quality_lower=50, p=0.2)`, `MotionBlur(p=0.2)`, `Normalize` (`(0.485,0.456,0.406)/(0.229,0.224,0.225)` if `imgnet_mean` else `(0.5,0.5,0.5)`), `ToTensorV2`.
+  - Val: `Resize(input_size, input_size)`, `Normalize`, `ToTensorV2`.
+- **Notebooks (`torchvision.datasets.ImageFolder` at `299x299`)**:
+  - `stage1.ipynb`: `Resize((299, 299))`, `RandomHorizontalFlip`, `RandomRotation(10)`, `Normalize([0.5]*3, [0.5]*3)`.
+  - `stage 2.ipynb`: `RandomResizedCrop(299, scale=(0.7, 1.0), ratio=(0.9, 1.1))`, `RandomHorizontalFlip`, `ColorJitter`, ImageNet `Normalize`, `RandomErasing(p=0.25, scale=(0.02, 0.2))`.
+
+### 4.6 Training Loop, Optimizer, Scheduler, AMP & Checkpointing
+- **`main.py`**: Single-GPU AMP (`GradScaler`, `autocast`), `nn.CrossEntropyLoss(weight=[1 - positive_weight, positive_weight])` (default `0.5`), `optim_entry` (`Adam`/`SGD`), `StepLRScheduler` (`STEP` with linear warmup), `save_epoch_model` (`epoch_{ep}.pth`, `epoch_final.pth`), and TensorBoardX logging.
+- **`stage1.ipynb`**: 7 epochs, batch `16`, `CrossEntropyLoss(weight=[1.0, 1.3])`, `Adam(lr=1e-4, weight_decay=1e-5)`, AMP, patience `5`. Observed best val accuracy: `0.6552` (Eval2 cell: `0.6551`).
+- **`stage 2.ipynb` Cell 0**: 3 epochs, batch `16`, warm-started from `best_model.pth`, unfreezes `block9`–`block12` + `fc`, `Adam` (`BACKBONE_MAX_LR=1e-4`, `HEAD_MAX_LR=1e-3`, `weight_decay=1e-5`), `OneCycleLR(pct_start=0.1, anneal_strategy='cos')`, Mixup (`alpha=0.2`), label smoothing (`0.06`), saves `best_model_ft_final.pth`. Observed best val accuracy: `0.6763`.
+- **`stage 2.ipynb` Cell 1**: 7 epochs, batch `16`, warm-started from `best_model_ft_final.pth`, full-model `AdamW(lr=3e-5, weight_decay=1e-4)`, `CosineAnnealingWarmRestarts(T_0=2, T_mult=2, eta_min=1e-6)`, Mixup (`0.2`), label smoothing (`0.06`), saves `best_model_ft_continued.pth`.
+
+### 4.7 Evaluation & Inference
+- **`testshow.ipynb`**: Evaluates `best_model_ft_continued.pth` on `38,679` validation images (`BATCH=64`), generating confusion matrix, classification report, metric bar chart, and 8 sample predictions. Observed validation accuracy: `0.6951` (macro F1 `0.6943`).
+- **`models_collection/inference/ensemble-align-face2-frame-all-rob-policy-flip.py`**: `Test` class samples up to `frame_nums=160` frames per `.mp4` in `./sample_submission.csv`, tracks up to 2 face tubes via RetinaFace (`vis_thres=0.8`, IoU `0.5`), crops `256x256` and `299x299` faces, and runs 11 models (4 `SlowFast` 50 + `ResNet34` at `256x256`; `Xception` + `EfficientNet-B0`, `2x B1`, `B1-long`, `B3` at `299x299`) with horizontal flip TTA (`isFlip`) and `get_final_score_policy` (`sf_weight=0.4`, `img_weight=0.6`), writing `submission.csv`.
 
 ---
 
-## ⚙️ Installation & Setup
+## 5. Weights & Artifacts
 
-### 1. Clone the Repository
-```bash
-git clone https://github.com/Ausaafk01/deepfake_image_detection.git
-cd deepfake_image_detection
-```
+| Path | Size (bytes) | Notes |
+| --- | ---: | --- |
+| `models_collection/ckpt/xception-b5690688.pth` | 91,674,713 | Pretrained Xception backbone |
+| `trained_model/best_model.pth` | 83,553,362 | Stage 1 Xception checkpoint |
+| `trained_model/best_model_finetuned.pth` | 83,556,162 | Fine-tuned Xception checkpoint |
+| `trained_model/best_model_finetune_head.pth` | 83,557,410 | Head fine-tuned checkpoint |
+| `trained_model/best_model_ft_final.pth` | 83,555,946 | Stage 2 Cell 0 output |
+| `trained_model/best_model_ft_short.pth` | 83,555,946 | Identical byte size to `best_model_ft_final.pth` |
+| `trained_model/best_model_ft_continued.pth` | 83,557,130 | Stage 2 Cell 1 output (evaluated in `testshow.ipynb`) |
+| `models_collection/inference/face_detect_ckpt/mobilenet0.25_Final.pth` | 1,789,735 | RetinaFace detector weights (duplicated in `data preprocessing/inference/`) |
+| `models_collection/inference/face_detect_ckpt/mobilenetV1X0.25_pretrain.tar` | 3,827,150 | MobileNetV1-0.25 backbone weights (duplicated in `data preprocessing/inference/`) |
+| `models_collection/inference/sample_submission.csv` | 7,216 | 400 `.mp4` test entries (`filename,label`, duplicated) |
+| `models_collection/inference/submit_models/*.pth.tar` | — | 11 ensemble checkpoints not included in repo (Google Drive link in `submit_models/README.md`) |
 
-### 2. Create and Activate a Virtual Environment
-```bash
-# Using Conda
-conda create -n deepfake python=3.10 -y
-conda activate deepfake
+---
 
-# Or using venv
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-```
+## 6. Setup & Run Commands
 
-### 3. Install Dependencies
 ```bash
 pip install -r requirements.txt
 ```
 
-### 4. Install FFmpeg
-Ensure `ffmpeg` is installed on your system and accessible from the system `PATH`:
-- **Ubuntu/Debian**: `sudo apt install ffmpeg`
-- **macOS**: `brew install ffmpeg`
-- **Windows**: Download from [ffmpeg.org](https://ffmpeg.org/download.html) or `winget install Gyan.FFmpeg`
-
----
-
-## 💻 Quick Start & Usage
-
-### 1. Frame Extraction
-Extract frames in parallel across video categories:
 ```bash
+# 1. Extract frames (edit filedir/outdir first)
 python extract_frames.py
-```
-*(Update `filedir` and `outdir` in `extract_frames.py` to point to your dataset directory.)*
 
-### 2. Face Detection & Alignment
-Detect faces, generate bounding boxes with RetinaFace, and save aligned cropped faces:
-```bash
+# 2. Crop faces (see Known Bugs before running; notebooks Alignment.ipynb + Split.ipynb were used instead)
 python save_aligned_faces.py
-```
 
-### 3. Dataset Splitting
-Run `data preprocessing/notebook/Split.ipynb` to split data into `train`, `val`, and `test` subsets (70% / 15% / 15%) without video frame leakage.
+# 3. Train via CLI (requires creating a YAML config first)
+python models_collection/common/main.py --config <path-to-config.yaml> [--load_path <ckpt.pth>] [--datetime <tag>]
 
-### 4. Model Training
-
-#### Option A: Running Jupyter Notebooks
-- Run `models_collection/notebook/stage1.ipynb` for initial head training.
-- Run `models_collection/notebook/stage 2.ipynb` for full network fine-tuning with `OneCycleLR`.
-
-#### Option B: Standalone Python Training Script
-```bash
-python models_collection/common/main.py --config path/to/config.yaml
-```
-
-### 5. Model Evaluation
-Evaluate accuracy, precision, recall, and generate confusion matrices using `models_collection/notebook/testshow.ipynb`:
-```python
-# Validation accuracy evaluation
-val_acc = evaluate_model(model, val_loader)
-print(f"Validation Accuracy: {val_acc:.4f}")
-```
-
-### 6. Inference & Ensembling
-Perform ensemble inference on unseen test samples with test-time horizontal flip augmentation:
-```bash
-cd "data preprocessing/inference"
+# 4. Run video ensemble inference (from models_collection/inference/ with ./test_videos and ./submit_models populated)
 python ensemble-align-face2-frame-all-rob-policy-flip.py
 ```
 
 ---
 
-## 🧠 Trained Model Weights
+## 7. Known Bugs, Gaps & Hardcoded Paths
 
-Pretrained model checkpoints are provided in `trained_model/`:
-
-| Checkpoint Name | Description | Target Use Case |
-|:---|:---|:---|
-| `best_model.pth` | Base Xception model trained on aligned faces | Initial baseline & warm-starting |
-| `best_model_finetune_head.pth` | Xception with tuned dense classification head | Head transfer learning |
-| `best_model_finetuned.pth` | Full model fine-tuned across all layers | General deepfake classification |
-| `best_model_ft_continued.pth` | Extended fine-tuning checkpoint | Challenging low-quality videos |
-| `best_model_ft_final.pth` | Best validation performance checkpoint | Production inference & ensembling |
-
----
-
-## 📈 Performance & Results
-
-Evaluated on the **FaceForensics++ (C23)** validation benchmark:
-
-| Metric | Fake (Class 1) | Real (Class 0) | Overall / Macro Avg |
-|:---|:---:|:---:|:---:|
-| **Precision** | 0.702 | 0.689 | 0.696 |
-| **Recall** | 0.658 | 0.731 | 0.694 |
-| **F1-Score** | 0.679 | 0.709 | 0.695 |
-| **Overall Accuracy** | - | - | **~70% (C23 Compression)** |
-
-*Note: Performance on high-quality (C0 / Raw) frames achieves higher accuracy (~95%+), while C23 heavily compresses artifact boundaries, presenting a more realistic real-world evaluation.*
-
----
-
-## 📜 References & Acknowledgments
-
-- **FaceForensics++**: [FaceForensics++: Learning to Detect Manipulated Facial Images](https://arxiv.org/abs/1901.08971) (Rössler et al., ICCV 2019)
-- **RetinaFace**: [RetinaFace: Single-stage Dense Face Localisation in the Wild](https://arxiv.org/abs/1905.00641) (Deng et al., CVPR 2020)
-- **Xception**: [Xception: Deep Learning with Depthwise Separable Convolutions](https://arxiv.org/abs/1610.02357) (Chollet, CVPR 2017)
-- **PyTorch Image Models (`timm`)**: [Ross Wightman / timm](https://github.com/huggingface/pytorch-image-models)
-- **Albumentations**: [Albumentations: Fast and Flexible Image Augmentations](https://albumentations.ai/)
-
----
-
-## 📄 License
-
-This project is licensed under the [MIT License](LICENSE).
-
+- **Hardcoded `D:\Deepfake\...` paths:** `extract_frames.py`, `save_aligned_faces.py`, `models_collection/common/main.py`, `models_collection/common/models.py`, `face_detect_lib/models/retinaface.py` (`mobilenetV1X0.25_pretrain.tar`), and all 6 notebooks hardcode `D:\Deepfake\...` instead of `D:\deepfake_image_detection\...` or relative paths.
+- **Missing config & backbone modules:** `main.py` defaults `--config` to `D:\Deepfake\models_collection\cfgs\config_xception.yaml` (missing from repo). `models.py` references `models_collection.resnet.resnet` and `models_collection.efficientnet.efficientnet`, neither of which exists in `models_collection/`, and `ckpt/` lacks `resnet34` and `efficientnet` weights.
+- **Broken `save_aligned_faces.py`:** Filters for `.jpg` while `extract_frames.py` outputs `.png`; iterates 2 directory levels (`cls/vid`) instead of 3 (`cls/method/vid`); does not add `face_detect_lib` to `sys.path`; and never loads `mobilenet0.25_Final.pth` into `net`.
+- **`main.py` / `FaceDataset` / `optim.py` mismatches:** `main.py` passes `image_format=...` to `FaceDataset`, which has no `image_format` parameter; `--evaluate` is parsed in `main.py` but unused; `optim_entry` in `optim.py` does not pass `model.parameters()` to `Adam`/`SGD`.
+- **`stage1.ipynb` key prefix bug & save-path mismatch:** Cell 2 prepends `"model."` to `xception-b5690688.pth` keys before loading into `timm` `xception`, resulting in `236 missing and 236 unexpected keys` (random init). Cell 5 saves `best_model.pth` to `models_collection/ckpt/`, whereas Cell Eval2 and `stage 2.ipynb` load from `trained_model/best_model.pth`.
+- **Duplicate folder:** `data preprocessing/inference/` is an exact duplicate of `models_collection/inference/`.
